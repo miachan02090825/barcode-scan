@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f6feb">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>進貨掃條碼</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --text: #1d2129; --muted: #6b7280; --line: #e3e5e8;
+    --primary: #1f6feb; --primary-d: #1858c4; --ok: #16a34a; --warn: #d97706; --err: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px;
+    padding: calc(10px + env(safe-area-inset-top)) 14px 10px; background: var(--primary); color: #fff; }
+  header h1 { flex: 1; margin: 0; font-size: 18px; font-weight: 600; }
+  header button { background: rgba(255,255,255,.18); color: #fff; border: 0; border-radius: 8px;
+    padding: 6px 10px; font-size: 15px; }
+  main { max-width: 560px; margin: 0 auto; padding: 12px 12px 40px; }
+  .card { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 12px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  label.lbl { display: block; font-size: 13px; color: var(--muted); margin: 0 0 4px; }
+  input[type=text], input[type=url], input[type=password], select {
+    width: 100%; font-size: 16px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: #fff; color: var(--text); }
+  select { appearance: none; -webkit-appearance: none;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%236b7280' stroke-width='2' fill='none'/%3E%3C/svg%3E") no-repeat right 12px center;
+    padding-right: 34px; }
+  input:focus, select:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { min-width: 0; }
+  .grow { flex: 1; }
+  .chips { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 14px; color: var(--muted); }
+  .chip.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .count { font-size: 13px; color: var(--muted); margin-left: auto; }
+  .btn { border: 0; border-radius: 10px; padding: 12px 16px; font-size: 16px; font-weight: 600; white-space: nowrap; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-primary:active { background: var(--primary-d); }
+  .btn-scan { background: #111827; color: #fff; width: 100%; padding: 16px; font-size: 18px; }
+  .btn-ghost { background: #eef1f5; color: var(--text); }
+  .btn:disabled { opacity: .45; }
+  .info { display: grid; grid-template-columns: 76px 1fr; gap: 4px 10px; font-size: 14px; margin-top: 10px; }
+  .info dt { color: var(--muted); }
+  .info dd { margin: 0; word-break: break-all; }
+  .item-title { font-size: 17px; font-weight: 600; margin: 0; }
+  .tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; vertical-align: 2px; }
+  .tag-ok { background: #dcfce7; color: #166534; }
+  .tag-no { background: #fef3c7; color: #92400e; }
+  #barcode { font-size: 22px; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
+  #reader { width: 100%; border-radius: 10px; overflow: hidden; background: #000; margin-top: 10px; }
+  #reader video { border-radius: 10px; }
+  .opts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 14px; color: var(--muted); }
+  .opts input { width: 18px; height: 18px; vertical-align: -3px; margin-right: 6px; }
+  #toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    max-width: 92vw; padding: 12px 18px; border-radius: 12px; color: #fff; font-size: 15px; z-index: 20;
+    box-shadow: 0 6px 20px rgba(0,0,0,.25); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  #toast.show { opacity: 1; }
+  .log { list-style: none; padding: 0; margin: 0; font-size: 14px; }
+  .log li { padding: 7px 0; border-bottom: 1px solid var(--line); display: flex; gap: 8px; }
+  .log li:last-child { border-bottom: 0; }
+  .log .code { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .hint { font-size: 13px; color: var(--muted); margin: 6px 0 0; }
+  .hidden { display: none !important; }
+  dialog { border: 0; border-radius: 14px; padding: 18px; width: min(92vw, 420px); }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  dialog h2 { margin: 0 0 12px; font-size: 18px; }
+  dialog .field { margin-bottom: 12px; }
+  .banner { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📦 進貨掃條碼</h1>
+  <button id="btnReload" title="重新整理清單">↻</button>
+  <button id="btnSettings" title="設定">⚙︎</button>
+</header>
+
+<main>
+  <div id="demoBanner" class="banner hidden">示範模式：資料不會寫回試算表。請按右上角 ⚙︎ 填入 Apps Script 網址。</div>
+
+  <!-- 1. 選品名 -->
+  <section class="card">
+    <label class="lbl" for="search">搜尋品名 / 料件編號 / 採購單號</label>
+    <input id="search" type="text" placeholder="輸入關鍵字篩選…" autocomplete="off">
+    <div class="chips">
+      <button class="chip on" data-filter="todo">未填條碼</button>
+      <button class="chip" data-filter="all">全部</button>
+      <span class="count" id="count"></span>
+    </div>
+    <label class="lbl" for="item">品名</label>
+    <select id="item"><option value="">載入中…</option></select>
+
+    <div id="detail" class="hidden">
+      <dl class="info">
+        <dt>料件編號</dt><dd id="dId"></dd>
+        <dt>規格</dt><dd id="dSpec"></dd>
+        <dt>庫存數量</dt><dd id="dQty"></dd>
+        <dt>採購單號</dt><dd id="dPo"></dd>
+        <dt>廠商</dt><dd id="dVendor"></dd>
+        <dt>目前條碼</dt><dd id="dCode"></dd>
+      </dl>
+    </div>
+  </section>
+
+  <!-- 2. 掃條碼 -->
+  <section class="card">
+    <button id="btnScan" class="btn btn-scan">📷 掃描條碼</button>
+    <div id="reader" class="hidden"></div>
+
+    <label class="lbl" for="barcode" style="margin-top:12px">國際條碼</label>
+    <div class="row">
+      <input id="barcode" class="grow" type="text" inputmode="numeric" autocomplete="off" placeholder="掃描或手動輸入">
+      <button id="btnSave" class="btn btn-primary">寫入</button>
+    </div>
+    <p class="hint">也可接藍牙掃描槍：點一下欄位後直接刷，會自動帶入。</p>
+
+    <div class="opts">
+      <label><input type="checkbox" id="optAutoSave" checked>掃到後自動寫入試算表</label>
+      <label><input type="checkbox" id="optNext" checked>寫入後跳到下一筆未填條碼</label>
+    </div>
+  </section>
+
+  <!-- 3. 本次紀錄 -->
+  <section class="card" id="logCard" hidden>
+    <label class="lbl">本次已寫入</label>
+    <ul class="log" id="log"></ul>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<dialog id="dlgSettings">
+  <h2>設定</h2>
+  <div class="field">
+    <label class="lbl" for="setApi">Apps Script 網頁應用程式網址</label>
+    <input id="setApi" type="url" placeholder="https://script.google.com/macros/s/…/exec">
+  </div>
+  <div class="field">
+    <label class="lbl" for="setKey">通行碼（Code.gs 的 ACCESS_KEY，沒設就留空）</label>
+    <input id="setKey" type="password" autocomplete="off">
+  </div>
+  <div class="row" style="justify-content:flex-end">
+    <button id="setCancel" class="btn btn-ghost">取消</button>
+    <button id="setOk" class="btn btn-primary">儲存</button>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const LS = { api: 'scan.api', key: 'scan.key', autoSave: 'scan.autoSave', next: 'scan.next' };
+
+  // 可用 ?api=…&key=… 一次帶入設定（之後會記在手機上）
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('api')) { localStorage.setItem(LS.api, qs.get('api')); if (qs.has('key')) localStorage.setItem(LS.key, qs.get('key')); history.replaceState(null, '', location.pathname); }
+
+  let api = localStorage.getItem(LS.api) || '';
+  let key = localStorage.getItem(LS.key) || '';
+  const demo = !api;
+
+  let items = [];
+  let filter = 'todo';
+  let current = null;
+  let scanner = null;
+  let saving = false;
+
+  // ---------- 資料 ----------
+  const DEMO_ITEMS = [
+    { row: 2, id: 'GZE-Z20300100', name: '吉伊卡哇 ,七夕系列絨毛吊飾 - 吉伊卡哇', spec: '', qty: '1', po: 'PO1-2508120003', poItem: '1', vendor: '三貝多', barcode: '' },
+    { row: 3, id: 'GZE-Z20300200', name: '吉伊卡哇 ,七夕系列絨毛吊飾 - 小八貓', spec: '', qty: '1', po: 'PO1-2508120003', poItem: '2', vendor: '三貝多', barcode: '' },
+    { row: 5, id: 'GZB-Z10200100', name: '出租女友 ,纖維枕-千鶴', spec: '', qty: '1', po: 'PO1-2508050005', poItem: '3', vendor: '提恩傳媒', barcode: '' },
+    { row: 6, id: 'GZB-Z10200100', name: '出租女友 ,纖維枕-千鶴', spec: '', qty: '1', po: 'PO1-2508050005', poItem: '5', vendor: '提恩傳媒', barcode: '' },
+    { row: 9, id: 'GOA-A20400400', name: 'JINART X AKUTOY 水果刺蝟-榴槤王國公仔盲盒, 約4.5-6.5CM', spec: '盲盒共12款', qty: '8', po: 'PO1-2511180004', poItem: '5', vendor: '小島玩具', barcode: '4710701994015' },
+  ];
+
+  async function loadItems() {
+    $('item').innerHTML = '<option value="">載入中…</option>';
+    try {
+      if (demo) {
+        items = JSON.parse(JSON.stringify(DEMO_ITEMS));
+      } else {
+        const url = api + (api.includes('?') ? '&' : '?') + 'action=list&key=' + encodeURIComponent(key) + '&t=' + Date.now();
+        const res = await fetch(url);
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || '讀取失敗');
+        items = data.items;
+      }
+      // 同名品項要能分辨 → 標記重複
+      const n = {};
+      items.forEach(it => { n[it.name] = (n[it.name] || 0) + 1; });
+      items.forEach(it => { it.dupName = n[it.name] > 1; });
+      render(current && current.row);
+    } catch (err) {
+      $('item').innerHTML = '<option value="">讀取失敗</option>';
+      toast('讀取清單失敗：' + err.message, 'err', 5000);
+    }
+  }
+
+  async function saveBarcode(force) {
+    if (!current) return toast('請先選品名', 'warn');
+    const code = $('barcode').value.trim();
+    if (!code) return toast('條碼是空的', 'warn');
+    if (saving) return;
+    saving = true; $('btnSave').disabled = true; $('btnSave').textContent = '寫入中…';
+    try {
+      let data;
+      if (demo) {
+        await new Promise(r => setTimeout(r, 300));
+        if (!force && current.barcode && current.barcode !== code) data = { ok: false, needConfirm: 'overwrite', old: current.barcode };
+        else data = { ok: true };
+      } else {
+        const res = await fetch(api, {
+          method: 'POST', // body 是字串 → text/plain，不會觸發 CORS 預檢
+          body: JSON.stringify({ action: 'save', key, row: current.row, id: current.id, barcode: code, force: !!force }),
+        });
+        data = await res.json();
+      }
+      if (!data.ok && data.needConfirm === 'overwrite') {
+        if (confirm(`這筆已經有條碼：\n${data.old}\n\n要改成：\n${code} 嗎？`)) { saving = false; return saveBarcode(true); }
+        return;
+      }
+      if (!data.ok && data.needConfirm === 'duplicate') {
+        const list = data.others.map(o => `第 ${o.row} 列 ${o.id}`).join('\n');
+        if (confirm(`這個條碼已經用在其他料件：\n${list}\n\n仍要寫入嗎？`)) { saving = false; return saveBarcode(true); }
+        return;
+      }
+      if (!data.ok) throw new Error(data.error || '寫入失敗');
+
+      current.barcode = code;
+      addLog(current, code);
+      toast(`✅ 已寫入：${shortName(current)}`, 'ok');
+      $('barcode').value = '';
+      if ($('optNext').checked) gotoNextTodo(); else render(current.row);
+    } catch (err) {
+      toast('寫入失敗：' + err.message, 'err', 5000);
+    } finally {
+      saving = false; $('btnSave').disabled = false; $('btnSave').textContent = '寫入';
+    }
+  }
+
+  // ---------- 畫面 ----------
+  function shortName(it) { return it.name.length > 22 ? it.name.slice(0, 22) + '…' : it.name; }
+
+  function optionText(it) {
+    let t = (it.barcode ? '✓ ' : '') + it.name;
+    if (it.dupName) t += `（${it.po}-${it.poItem}）`;
+    return t;
+  }
+
+  function visibleItems() {
+    const q = $('search').value.trim().toLowerCase();
+    return items.filter(it => {
+      if (filter === 'todo' && it.barcode) return false;
+      if (!q) return true;
+      return [it.name, it.id, it.po, it.spec, it.vendor].join(' ').toLowerCase().includes(q);
+    });
+  }
+
+  function render(keepRow) {
+    const list = visibleItems();
+    const sel = $('item');
+    const done = items.filter(i => i.barcode).length;
+    $('count').textContent = `已填 ${done} / ${items.length}`;
+    sel.innerHTML = '';
+    const ph = document.createElement('option');
+    ph.value = ''; ph.textContent = list.length ? `— 請選擇（${list.length} 筆）—` : '沒有符合的品項';
+    sel.appendChild(ph);
+    list.forEach(it => {
+      const o = document.createElement('option');
+      o.value = it.row; o.textContent = optionText(it);
+      sel.appendChild(o);
+    });
+    if (keepRow && list.some(i => i.row === keepRow)) sel.value = keepRow;
+    else if (keepRow && current && current.row === keepRow) {
+      // 目前這筆被篩掉了（例如剛填好），仍然顯示它
+      const o = document.createElement('option');
+      o.value = current.row; o.textContent = optionText(current);
+      sel.insertBefore(o, sel.children[1]); sel.value = current.row;
+    }
+    selectRow(sel.value ? Number(sel.value) : null);
+  }
+
+  function selectRow(row) {
+    current = items.find(i => i.row === row) || null;
+    $('detail').classList.toggle('hidden', !current);
+    if (!current) return;
+    $('dId').textContent = current.id;
+    $('dSpec').textContent = current.spec || '—';
+    $('dQty').textContent = current.qty || '—';
+    $('dPo').textContent = current.po ? `${current.po}　項次 ${current.poItem}` : '—';
+    $('dVendor').textContent = current.vendor || '—';
+    $('dCode').innerHTML = current.barcode
+      ? `<span class="tag tag-ok">已填</span> ${escapeHtml(current.barcode)}`
+      : '<span class="tag tag-no">未填</span>';
+  }
+
+  function gotoNextTodo() {
+    const prev = current ? current.row : 0;
+    const list = visibleItems().filter(i => !i.barcode);
+    const next = list.find(i => i.row > prev) || list[0];
+    render(next ? next.row : null);
+    if (!next) toast('🎉 篩選範圍內都填完了', 'ok');
+  }
+
+  function addLog(it, code) {
+    $('logCard').hidden = false;
+    const li = document.createElement('li');
+    const time = new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
+    li.innerHTML = `<span>${time}</span><span>${escapeHtml(shortName(it))}</span><span class="code">${escapeHtml(code)}</span>`;
+    $('log').prepend(li);
+  }
+
+  let toastTimer;
+  function toast(msg, type = 'ok', ms = 2500) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.style.background = { ok: 'var(--ok)', warn: 'var(--warn)', err: 'var(--err)' }[type];
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+  }
+
+  function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+  // ---------- 掃描 ----------
+  // EAN-8 / UPC-A / EAN-13 / GTIN-14 檢查碼：過濾鏡頭誤讀
+  function validGtin(code) {
+    if (!/^\d+$/.test(code) || ![8, 12, 13, 14].includes(code.length)) return true; // 非 GTIN 格式不檢查
+    const d = code.split('').map(Number);
+    const check = d.pop();
+    const sum = d.reverse().reduce((s, n, i) => s + n * (i % 2 === 0 ? 3 : 1), 0);
+    return (10 - (sum % 10)) % 10 === check;
+  }
+
+  function beep() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 1500; g.gain.value = 0.15;
+      o.connect(g); g.connect(ctx.destination);
+      o.start(); o.stop(ctx.currentTime + 0.12);
+    } catch (_) {}
+    if (navigator.vibrate) navigator.vibrate(80);
+  }
+
+  async function startScan() {
+    if (!current) return toast('請先選品名再掃描', 'warn');
+    if (typeof Html5Qrcode === 'undefined') return toast('掃描元件載入失敗，請檢查網路', 'err');
+    $('reader').classList.remove('hidden');
+    $('btnScan').textContent = '■ 停止掃描';
+    const F = Html5QrcodeSupportedFormats;
+    scanner = new Html5Qrcode('reader', {
+      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE],
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+      verbose: false,
+    });
+    try {
+      await scanner.start(
+        { facingMode: 'environment' },
+        { fps: 12, qrbox: (w, h) => ({ width: Math.floor(w * 0.85), height: Math.floor(Math.min(h, w) * 0.45) }) },
+        onScan,
+        () => {}
+      );
+    } catch (err) {
+      await stopScan();
+      toast('無法開啟相機：' + (err.message || err) + '（網頁需用 https 開啟並允許相機）', 'err', 6000);
+    }
+  }
+
+  async function stopScan() {
+    if (scanner) {
+      try { if (scanner.isScanning) await scanner.stop(); scanner.clear(); } catch (_) {}
+      scanner = null;
+    }
+    $('reader').classList.add('hidden');
+    $('btnScan').textContent = '📷 掃描條碼';
+  }
+
+  async function onScan(text) {
+    const code = String(text).trim();
+    if (!validGtin(code)) return; // 檢查碼不對 → 當作誤讀，繼續掃
+    beep();
+    await stopScan();
+    $('barcode').value = code;
+    if ($('optAutoSave').checked) saveBarcode(false);
+    else toast('已帶入條碼，確認後按「寫入」', 'ok');
+  }
+
+  // ---------- 事件 ----------
+  $('item').addEventListener('change', e => selectRow(e.target.value ? Number(e.target.value) : null));
+  $('search').addEventListener('input', () => render(current && current.row));
+  document.querySelectorAll('.chip[data-filter]').forEach(ch => ch.addEventListener('click', () => {
+    document.querySelectorAll('.chip[data-filter]').forEach(c => c.classList.toggle('on', c === ch));
+    filter = ch.dataset.filter;
+    render(current && current.row);
+  }));
+  $('btnScan').addEventListener('click', () => scanner ? stopScan() : startScan());
+  $('btnSave').addEventListener('click', () => saveBarcode(false));
+  $('barcode').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveBarcode(false); } }); // 掃描槍通常會送 Enter
+  $('btnReload').addEventListener('click', loadItems);
+
+  ['autoSave', 'next'].forEach(k => {
+    const el = $(k === 'autoSave' ? 'optAutoSave' : 'optNext');
+    const v = localStorage.getItem(LS[k]); if (v !== null) el.checked = v === '1';
+    el.addEventListener('change', () => localStorage.setItem(LS[k], el.checked ? '1' : '0'));
+  });
+
+  $('btnSettings').addEventListener('click', () => { $('setApi').value = api; $('setKey').value = key; $('dlgSettings').showModal(); });
+  $('setCancel').addEventListener('click', () => $('dlgSettings').close());
+  $('setOk').addEventListener('click', () => {
+    const a = $('setApi').value.trim();
+    if (a && !/^https:\/\/script\.google(usercontent)?\.com\//.test(a)) return alert('網址應該是 https://script.google.com/macros/s/…/exec');
+    localStorage.setItem(LS.api, a); localStorage.setItem(LS.key, $('setKey').value.trim());
+    location.reload();
+  });
+
+  if (demo) $('demoBanner').classList.remove('hidden');
+  loadItems();
+})();
+</script>
+</body>
+</html>
