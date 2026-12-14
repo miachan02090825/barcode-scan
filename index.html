@@ -625,10 +625,16 @@
     return by(/camera2? 0\b/i) || by(/\b0, facing back/i) || list.find(c => !/ultra|wide|超廣角|tele|望遠/i.test(c.label)) || list[0];
   }
 
-  async function startScan(camId) {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const BASIC = 'basic'; // 最基本模式：只要求後鏡頭，不指定鏡頭與解析度
+  let tried = [];        // 這次開相機已試過、畫面全黑的鏡頭
+
+  // camId：指定鏡頭；internal：程式自動重試（不重置已試清單）
+  async function startScan(camId, internal) {
     if (!current) return toast('請先選品名再掃描', 'warn');
     if (typeof Html5Qrcode === 'undefined') return toast('掃描元件載入失敗，請檢查網路', 'err');
     if (scanner) return;
+    if (!internal) tried = [];
     hideResult();
     $('scanSheet').classList.remove('hidden');
     $('scanTip').textContent = '相機啟動中…';
@@ -641,17 +647,30 @@
     scanner = s;
     updateScanBtn();
     camId = camId || localStorage.getItem(LS_CAM) || '';
-    const vc = { width: { ideal: 1920 }, height: { ideal: 1080 } }; // 解析度高一點，細條碼比較好讀
-    if (camId) vc.deviceId = { exact: camId }; else vc.facingMode = 'environment';
-    starting = s.start(camId ? { deviceId: { exact: camId } } : { facingMode: 'environment' },
-      { fps: 12, disableFlip: true, videoConstraints: vc }, onScan, () => {});
+    let first, cfg = { fps: 12, disableFlip: true };
+    if (camId === BASIC) {
+      first = { facingMode: 'environment' };
+    } else {
+      const vc = { width: { ideal: 1920 }, height: { ideal: 1080 } }; // 解析度高一點，細條碼比較好讀
+      if (camId) vc.deviceId = { exact: camId }; else vc.facingMode = 'environment';
+      first = camId ? { deviceId: { exact: camId } } : { facingMode: 'environment' };
+      cfg.videoConstraints = vc;
+    }
+    starting = s.start(first, cfg, onScan, () => {});
     try {
       await starting;
     } catch (err) {
       starting = null;
       if (scanner === s) {
-        if (camId) { localStorage.removeItem(LS_CAM); scanner = null; try { s.clear(); } catch (_) {} return startScan(); } // 存的鏡頭不能用 → 改回預設
-        await stopScan();
+        scanner = null;
+        try { s.clear(); } catch (_) {}
+        killTracks();
+        if (camId !== BASIC) { // 這顆打不開 → 退回最基本模式
+          if (camId) localStorage.removeItem(LS_CAM);
+          await wait(300);
+          return startScan(BASIC, true);
+        }
+        $('scanSheet').classList.add('hidden'); updateScanBtn();
         toast('無法開啟相機：' + (err.message || err) + '（網頁需用 https 開啟並允許相機）', 'err', 6000);
       }
       return;
@@ -666,22 +685,69 @@
     if (!$('reader').querySelector('.guide')) $('reader').insertAdjacentHTML('beforeend', '<div class="guide"></div>');
     $('scanTip').textContent = '條碼放進框內，離鏡頭約 15–25 公分・點畫面可重新對焦';
 
-    // 列出後鏡頭（要先拿到相機權限才看得到名稱）
+    // 列出後鏡頭：直接列裝置，不再另外要一次相機（iPhone 再要一次會把正在用的畫面切黑）
     try {
-      const cams = await Html5Qrcode.getCameras();
+      const cams = (await navigator.mediaDevices.enumerateDevices())
+        .filter(d => d.kind === 'videoinput').map(d => ({ id: d.deviceId, label: d.label || '' }));
       const back = cams.filter(c => /back|rear|environment|後|背面/i.test(c.label));
-      backCams = back.length ? back : cams;
+      backCams = (back.length ? back : cams).filter(c => c.id);
     } catch (_) { backCams = []; }
     $('camSwitch').classList.toggle('hidden', backCams.length < 2);
+    const curId = () => (videoTrack() && videoTrack().getSettings().deviceId) || camId;
+
+    // 畫面全黑 → 自動換下一顆，最後退回最基本模式
+    if (await isBlack(s)) {
+      if (scanner !== s) return;
+      tried.push(camId || 'default'); // 要求的鏡頭與實際拿到的鏡頭都記為已試
+      if (curId()) tried.push(curId());
+      const next = backCams.find(c => !tried.includes(c.id));
+      const target = next ? next.id : (tried.includes(BASIC) ? null : BASIC);
+      if (target) {
+        $('scanTip').textContent = '這顆鏡頭沒有畫面，自動換下一顆…';
+        if (target === BASIC) tried.push(BASIC);
+        localStorage.setItem(LS_CAM, target);
+        await stopScan(true); await wait(300);
+        return startScan(target, true);
+      }
+      localStorage.removeItem(LS_CAM);
+      $('scanTip').textContent = '相機沒有畫面：請關閉其他使用相機的 App，或重新整理網頁再試';
+      return;
+    }
+    if (scanner !== s) return;
 
     // 第一次使用：自動換到最適合近拍的鏡頭
     if (!camId && !autoPicked && backCams.length > 1) {
       autoPicked = true;
       const pick = preferredCam(backCams);
-      const cur = videoTrack() && videoTrack().getSettings().deviceId;
-      if (pick && pick.id !== cur) { localStorage.setItem(LS_CAM, pick.id); await stopScan(true); return startScan(pick.id); }
+      if (pick && pick.id !== curId()) {
+        localStorage.setItem(LS_CAM, pick.id);
+        await stopScan(true); await wait(300);
+        return startScan(pick.id, true);
+      }
     }
     setupTrack();
+  }
+
+  // 開相機後檢查約 1.5 秒：沒有影像或整片黑就回傳 true
+  async function isBlack(s) {
+    const cv = document.createElement('canvas'); cv.width = 32; cv.height = 32;
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    for (let i = 0; i < 6; i++) {
+      await wait(250);
+      if (scanner !== s) return false;
+      const v = document.querySelector('#reader video');
+      if (!v) continue;
+      if (v.paused) { try { await v.play(); } catch (_) {} }
+      if (!v.videoWidth) continue;
+      try {
+        cx.drawImage(v, 0, 0, 32, 32);
+        const d = cx.getImageData(0, 0, 32, 32).data;
+        let sum = 0;
+        for (let p = 0; p < d.length; p += 4) sum += d[p] + d[p + 1] + d[p + 2];
+        if (sum / (d.length / 4) / 3 > 6) return false; // 有亮度 → 正常
+      } catch (_) { return false; }
+    }
+    return true;
   }
 
   function setupTrack() {
@@ -743,6 +809,7 @@
     const next = backCams[(i + 1) % backCams.length];
     localStorage.setItem(LS_CAM, next.id);
     await stopScan(true);
+    await wait(300); // 有些手機剛關鏡頭馬上開另一顆會失敗
     startScan(next.id);
   }
 
