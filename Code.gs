@@ -2,14 +2,19 @@
  * 進貨掃條碼 — Google Apps Script 後端
  * 貼到試算表的「擴充功能 → Apps Script」，再部署成網頁應用程式。
  *
- * GET  ?action=list&key=...             → 回傳所有品項（JSON）
- * POST {action:'save', key, row, id, barcode, force}  → 寫入國際條碼
+ * GET  ?action=list&key=...                                → 回傳所有品項（JSON）
+ * POST {action:'save',  key, row, id, barcode, force, device}  → 寫入國際條碼
+ * POST {action:'check', key, row, id, scanned, device}         → 核對條碼，結果寫入「核對」欄
+ * 每次寫入／核對都會記一筆到「操作紀錄」工作表（含哪一支手機）。
  */
 
-// 分頁名稱；留空 = 第一個分頁
+// 品項所在的分頁名稱；留空 = 第一個分頁
 const SHEET_NAME = '';
+// 操作紀錄寫到這個分頁（沒有會自動建立）
+const LOG_SHEET = '操作紀錄';
 // 簡單通行碼：手機網頁設定裡要填一樣的值。留空 = 不檢查（任何拿到網址的人都能寫入）
 const ACCESS_KEY = '';
+const TZ = 'Asia/Taipei';
 
 const COL = {
   id: '料件編號',
@@ -20,7 +25,10 @@ const COL = {
   poItem: '採購項次',
   vendor: '廠商簡稱',
   barcode: '國際條碼',
+  check: '核對', // 沒有這欄的話，第一次核對時會自動加在最右邊
 };
+const REQUIRED = ['id', 'name', 'barcode'];
+const LOG_HEADER = ['時間', '手機名稱', '手機編號', '機型', '動作', '列', '料件編號', '品名', '試算表條碼', '掃到條碼', '結果'];
 
 function doGet(e) {
   try {
@@ -35,12 +43,15 @@ function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents || '{}');
     checkKey_(body.key);
-    if (body.action !== 'save') throw new Error('未知的動作');
-    return json_(saveBarcode_(body));
+    if (body.action === 'save') return json_(withLock_(() => saveBarcode_(body)));
+    if (body.action === 'check') return json_(withLock_(() => checkBarcode_(body)));
+    throw new Error('未知的動作');
   } catch (err) {
     return json_({ ok: false, error: String(err.message || err) });
   }
 }
+
+// ---------- 讀取 ----------
 
 function sheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -49,22 +60,24 @@ function sheet_() {
   return sh;
 }
 
-function headerIndex_(sh) {
+function headerIndex_(sh, createCheck) {
   const header = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(s => s.trim());
   const idx = {};
   Object.keys(COL).forEach(k => {
-    const i = header.indexOf(COL[k]);
-    if (i < 0 && (k === 'id' || k === 'name' || k === 'barcode')) {
-      throw new Error('第一列找不到欄位「' + COL[k] + '」');
-    }
-    idx[k] = i;
+    idx[k] = header.indexOf(COL[k]);
+    if (idx[k] < 0 && REQUIRED.indexOf(k) >= 0) throw new Error('第一列找不到欄位「' + COL[k] + '」');
   });
+  if (idx.check < 0 && createCheck) {
+    const c = sh.getLastColumn() + 1;
+    sh.getRange(1, c).setValue(COL.check).setFontWeight('bold');
+    idx.check = c - 1;
+  }
   return idx;
 }
 
 function listItems_() {
   const sh = sheet_();
-  const idx = headerIndex_(sh);
+  const idx = headerIndex_(sh, false);
   const last = sh.getLastRow();
   if (last < 2) return [];
   const values = sh.getRange(2, 1, last - 1, sh.getLastColumn()).getDisplayValues();
@@ -78,51 +91,120 @@ function listItems_() {
   return items;
 }
 
-function saveBarcode_(body) {
-  const row = Number(body.row);
-  const barcode = String(body.barcode || '').trim();
-  if (!row || row < 2) throw new Error('列號錯誤');
-  if (!barcode) throw new Error('條碼是空的');
+// ---------- 寫入條碼 ----------
 
+function saveBarcode_(body) {
+  const barcode = String(body.barcode || '').trim();
+  if (!barcode) throw new Error('條碼是空的');
+  const sh = sheet_();
+  const idx = headerIndex_(sh, false);
+  const t = target_(sh, idx, body);
+
+  const cell = sh.getRange(t.row, idx.barcode + 1);
+  const old = String(cell.getDisplayValue()).trim();
+
+  if (!body.force) {
+    if (old && old !== barcode) return { ok: false, needConfirm: 'overwrite', old: old };
+    const others = findByBarcode_(sh, idx, barcode, t.row).filter(o => o.id !== t.id);
+    if (others.length) return { ok: false, needConfirm: 'duplicate', others: others };
+  }
+
+  cell.setNumberFormat('@'); // 以文字存，保留開頭的 0
+  cell.setValue(barcode);
+  // 條碼換了，舊的核對結果就不算數
+  if (old !== barcode && idx.check >= 0) sh.getRange(t.row, idx.check + 1).clearContent();
+
+  log_(body.device, old ? (old === barcode ? '寫入條碼（相同）' : '覆蓋條碼') : '寫入條碼', t, old, barcode, '');
+  return { ok: true, row: t.row, barcode: barcode, old: old };
+}
+
+// ---------- 核對條碼 ----------
+
+function checkBarcode_(body) {
+  const scanned = String(body.scanned || '').trim();
+  if (!scanned) throw new Error('條碼是空的');
+  const sh = sheet_();
+  const idx = headerIndex_(sh, true);
+  const t = target_(sh, idx, body);
+
+  const sheetCode = String(sh.getRange(t.row, idx.barcode + 1).getDisplayValue()).trim();
+  let status, label;
+  if (!sheetCode) { status = 'empty'; label = '⚠️ 試算表無條碼'; }
+  else if (norm_(sheetCode) === norm_(scanned)) { status = 'match'; label = '✅ 一致'; }
+  else { status = 'mismatch'; label = '❌ 不一致'; }
+
+  const d = device_(body.device);
+  let text = label + ' ' + now_();
+  if (status !== 'match') text += ' 掃到 ' + scanned;
+  if (d.name) text += ' ' + d.name;
+  sh.getRange(t.row, idx.check + 1).setNumberFormat('@').setValue(text);
+
+  const foundIn = status === 'match' ? [] : findByBarcode_(sh, idx, scanned, t.row);
+  log_(body.device, '核對', t, sheetCode, scanned,
+    label + (foundIn.length ? '（此條碼在：' + foundIn.map(o => '第' + o.row + '列 ' + o.id).join('、') + '）' : ''));
+
+  return { ok: true, status: status, sheetBarcode: sheetCode, check: text, foundIn: foundIn };
+}
+
+// ---------- 共用 ----------
+
+function withLock_(fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
-  try {
-    const sh = sheet_();
-    const idx = headerIndex_(sh);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
 
-    // 防呆：確認這一列還是同一個料件（避免有人插入/刪除列後寫錯位置）
-    const currentId = String(sh.getRange(row, idx.id + 1).getDisplayValue()).trim();
-    if (currentId !== String(body.id || '').trim()) {
-      throw new Error('第 ' + row + ' 列的料件編號已變成「' + currentId + '」，請重新整理清單');
-    }
-
-    const cell = sh.getRange(row, idx.barcode + 1);
-    const old = String(cell.getDisplayValue()).trim();
-
-    if (!body.force) {
-      if (old && old !== barcode) {
-        return { ok: false, needConfirm: 'overwrite', old: old };
-      }
-      // 同一個條碼已經填在其他料件上 → 提醒
-      const last = sh.getLastRow();
-      const ids = sh.getRange(2, idx.id + 1, last - 1, 1).getDisplayValues();
-      const codes = sh.getRange(2, idx.barcode + 1, last - 1, 1).getDisplayValues();
-      const others = [];
-      codes.forEach((c, i) => {
-        const r = i + 2;
-        if (r !== row && String(c[0]).trim() === barcode && String(ids[i][0]).trim() !== currentId) {
-          others.push({ row: r, id: String(ids[i][0]).trim() });
-        }
-      });
-      if (others.length) return { ok: false, needConfirm: 'duplicate', others: others };
-    }
-
-    cell.setNumberFormat('@'); // 以文字存，保留開頭的 0
-    cell.setValue(barcode);
-    return { ok: true, row: row, barcode: barcode, old: old };
-  } finally {
-    lock.releaseLock();
+// 找到要寫的那一列，並確認料件編號沒變（避免有人插入/刪除列後寫錯位置）
+function target_(sh, idx, body) {
+  const row = Number(body.row);
+  if (!row || row < 2) throw new Error('列號錯誤');
+  const r = sh.getRange(row, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
+  const id = String(r[idx.id]).trim();
+  if (id !== String(body.id || '').trim()) {
+    throw new Error('第 ' + row + ' 列的料件編號已變成「' + id + '」，請按 ↻ 重新整理清單');
   }
+  return { row: row, id: id, name: String(r[idx.name]).trim() };
+}
+
+function findByBarcode_(sh, idx, code, exceptRow) {
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const vals = sh.getRange(2, 1, last - 1, sh.getLastColumn()).getDisplayValues();
+  const n = norm_(code), out = [];
+  vals.forEach((r, i) => {
+    if (i + 2 !== exceptRow && norm_(r[idx.barcode]) === n && n) {
+      out.push({ row: i + 2, id: String(r[idx.id]).trim(), name: String(r[idx.name]).trim() });
+    }
+  });
+  return out;
+}
+
+// UPC-A（12 碼）和前面補 0 的 EAN-13 視為同一個
+function norm_(s) {
+  s = String(s || '').replace(/\s+/g, '');
+  return /^\d{12}$/.test(s) ? '0' + s : s;
+}
+
+function device_(d) {
+  d = d || {};
+  return { name: String(d.name || '').slice(0, 40), id: String(d.id || '').slice(0, 20), model: String(d.model || '').slice(0, 60) };
+}
+
+function now_() { return Utilities.formatDate(new Date(), TZ, 'yyyy/MM/dd HH:mm'); }
+
+function log_(device, action, t, sheetCode, scanned, result) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let lg = ss.getSheetByName(LOG_SHEET);
+  if (!lg) {
+    lg = ss.insertSheet(LOG_SHEET);
+    lg.getRange(1, 1, 1, LOG_HEADER.length).setValues([LOG_HEADER]).setFontWeight('bold');
+    lg.setFrozenRows(1);
+  }
+  const d = device_(device);
+  const row = [Utilities.formatDate(new Date(), TZ, 'yyyy/MM/dd HH:mm:ss'), d.name, d.id, d.model,
+    action, t.row, t.id, t.name, sheetCode || '', scanned || '', result || ''];
+  // 全部以文字寫入，條碼才不會變成 4.71E+12
+  lg.getRange(lg.getLastRow() + 1, 1, 1, row.length).setNumberFormat('@').setValues([row.map(String)]);
 }
 
 function checkKey_(key) {
