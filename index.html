@@ -81,8 +81,22 @@
 </header>
 
 <main>
-  <div id="demoBanner" class="banner hidden">示範模式：資料不會寫回試算表。請按右上角 ⚙︎ 填入 Apps Script 網址。</div>
+  <!-- 還沒設定：連接試算表 -->
+  <section id="setup" class="card hidden">
+    <h2 style="margin:0 0 6px;font-size:18px">第一次使用：連接試算表</h2>
+    <p class="hint" style="margin:0 0 12px">
+      先在試算表「擴充功能 → Apps Script」貼上 Code.gs，並部署成網頁應用程式
+      （<a href="https://github.com/miachan02090825/barcode-scan#readme" target="_blank" rel="noopener">看步驟</a>），
+      再把產生的 <b>/exec</b> 網址貼到下面。
+    </p>
+    <label class="lbl" for="setupApi">Apps Script 網頁應用程式網址</label>
+    <input id="setupApi" type="url" placeholder="https://script.google.com/macros/s/…/exec">
+    <label class="lbl" for="setupKey" style="margin-top:10px">通行碼（Code.gs 的 ACCESS_KEY，沒設就留空）</label>
+    <input id="setupKey" type="password" autocomplete="off">
+    <button id="setupOk" class="btn btn-primary" style="width:100%;margin-top:14px">連接</button>
+  </section>
 
+  <div id="app" class="hidden">
   <!-- 1. 選品名 -->
   <section class="card">
     <label class="lbl" for="search">搜尋品名 / 料件編號 / 採購單號</label>
@@ -130,6 +144,7 @@
     <label class="lbl">本次已寫入</label>
     <ul class="log" id="log"></ul>
   </section>
+  </div>
 </main>
 
 <div id="toast"></div>
@@ -161,7 +176,6 @@
 
   let api = localStorage.getItem(LS.api) || '';
   let key = localStorage.getItem(LS.key) || '';
-  const demo = !api;
 
   let items = [];
   let filter = 'todo';
@@ -170,26 +184,20 @@
   let saving = false;
 
   // ---------- 資料 ----------
-  const DEMO_ITEMS = [
-    { row: 2, id: 'GZE-Z20300100', name: '吉伊卡哇 ,七夕系列絨毛吊飾 - 吉伊卡哇', spec: '', qty: '1', po: 'PO1-2508120003', poItem: '1', vendor: '三貝多', barcode: '' },
-    { row: 3, id: 'GZE-Z20300200', name: '吉伊卡哇 ,七夕系列絨毛吊飾 - 小八貓', spec: '', qty: '1', po: 'PO1-2508120003', poItem: '2', vendor: '三貝多', barcode: '' },
-    { row: 5, id: 'GZB-Z10200100', name: '出租女友 ,纖維枕-千鶴', spec: '', qty: '1', po: 'PO1-2508050005', poItem: '3', vendor: '提恩傳媒', barcode: '' },
-    { row: 6, id: 'GZB-Z10200100', name: '出租女友 ,纖維枕-千鶴', spec: '', qty: '1', po: 'PO1-2508050005', poItem: '5', vendor: '提恩傳媒', barcode: '' },
-    { row: 9, id: 'GOA-A20400400', name: 'JINART X AKUTOY 水果刺蝟-榴槤王國公仔盲盒, 約4.5-6.5CM', spec: '盲盒共12款', qty: '8', po: 'PO1-2511180004', poItem: '5', vendor: '小島玩具', barcode: '4710701994015' },
-  ];
-
   async function loadItems() {
+    if (!api) return;
     $('item').innerHTML = '<option value="">載入中…</option>';
     try {
-      if (demo) {
-        items = JSON.parse(JSON.stringify(DEMO_ITEMS));
-      } else {
-        const url = api + (api.includes('?') ? '&' : '?') + 'action=list&key=' + encodeURIComponent(key) + '&t=' + Date.now();
+      const url = api + (api.includes('?') ? '&' : '?') + 'action=list&key=' + encodeURIComponent(key) + '&t=' + Date.now();
+      let data;
+      try {
         const res = await fetch(url);
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || '讀取失敗');
-        items = data.items;
+        data = await res.json();
+      } catch (_) {
+        throw new Error('連不到 Apps Script。請確認網址結尾是 /exec，且部署時「誰可以存取」選「所有人」');
       }
+      if (!data.ok) throw new Error(data.error || '讀取失敗');
+      items = data.items;
       // 同名品項要能分辨 → 標記重複
       const n = {};
       items.forEach(it => { n[it.name] = (n[it.name] || 0) + 1; });
@@ -208,18 +216,11 @@
     if (saving) return;
     saving = true; $('btnSave').disabled = true; $('btnSave').textContent = '寫入中…';
     try {
-      let data;
-      if (demo) {
-        await new Promise(r => setTimeout(r, 300));
-        if (!force && current.barcode && current.barcode !== code) data = { ok: false, needConfirm: 'overwrite', old: current.barcode };
-        else data = { ok: true };
-      } else {
-        const res = await fetch(api, {
-          method: 'POST', // body 是字串 → text/plain，不會觸發 CORS 預檢
-          body: JSON.stringify({ action: 'save', key, row: current.row, id: current.id, barcode: code, force: !!force }),
-        });
-        data = await res.json();
-      }
+      const res = await fetch(api, {
+        method: 'POST', // body 是字串 → text/plain，不會觸發 CORS 預檢
+        body: JSON.stringify({ action: 'save', key, row: current.row, id: current.id, barcode: code, force: !!force }),
+      });
+      const data = await res.json();
       if (!data.ok && data.needConfirm === 'overwrite') {
         if (confirm(`這筆已經有條碼：\n${data.old}\n\n要改成：\n${code} 嗎？`)) { saving = false; return saveBarcode(true); }
         return;
@@ -412,14 +413,23 @@
 
   $('btnSettings').addEventListener('click', () => { $('setApi').value = api; $('setKey').value = key; $('dlgSettings').showModal(); });
   $('setCancel').addEventListener('click', () => $('dlgSettings').close());
-  $('setOk').addEventListener('click', () => {
-    const a = $('setApi').value.trim();
-    if (a && !/^https:\/\/script\.google(usercontent)?\.com\//.test(a)) return alert('網址應該是 https://script.google.com/macros/s/…/exec');
-    localStorage.setItem(LS.api, a); localStorage.setItem(LS.key, $('setKey').value.trim());
+  function saveSettings(a, k) {
+    a = a.trim();
+    if (a && !/^https:\/\/script\.google(usercontent)?\.com\/.+\/exec/.test(a)) {
+      alert('網址應該長得像：\nhttps://script.google.com/macros/s/…/exec');
+      return;
+    }
+    localStorage.setItem(LS.api, a); localStorage.setItem(LS.key, k.trim());
     location.reload();
+  }
+  $('setOk').addEventListener('click', () => saveSettings($('setApi').value, $('setKey').value));
+  $('setupOk').addEventListener('click', () => {
+    if (!$('setupApi').value.trim()) return toast('請貼上 Apps Script 網址', 'warn');
+    saveSettings($('setupApi').value, $('setupKey').value);
   });
 
-  if (demo) $('demoBanner').classList.remove('hidden');
+  $('setup').classList.toggle('hidden', !!api);
+  $('app').classList.toggle('hidden', !api);
   loadItems();
 })();
 </script>
