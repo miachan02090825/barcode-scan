@@ -71,9 +71,20 @@
   .bar .scan.stop { background: var(--err); }
 
   /* 相機 */
-  #scanSheet { position: fixed; left: 0; right: 0; bottom: var(--barH); z-index: 11; background: #000; padding: 8px 8px 10px; }
-  #reader { width: 100%; max-width: 560px; margin: 0 auto; border-radius: 10px; overflow: hidden; }
-  #scanTip { color: #fff; text-align: center; font-size: 14px; margin-top: 6px; }
+  #scanSheet { position: fixed; left: 0; right: 0; bottom: var(--barH); z-index: 13; background: #000; padding: 8px 8px 10px; }
+  .scanWrap { max-width: 560px; margin: 0 auto; }
+  #reader { position: relative; width: 100%; height: min(42vh, 340px); border-radius: 10px; overflow: hidden; background: #111; }
+  #reader video { width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
+  #reader #qr-shaded-region { display: none !important; }
+  .guide { position: absolute; left: 7%; right: 7%; top: 50%; height: 34%; transform: translateY(-50%); pointer-events: none;
+    border: 3px solid rgba(255,255,255,.9); border-radius: 10px; box-shadow: 0 0 0 999px rgba(0,0,0,.28); z-index: 2; }
+  .guide::after { content: ''; position: absolute; left: 4%; right: 4%; top: 50%; height: 2px; background: rgba(239,68,68,.85); }
+  #scanTip { color: #ddd; text-align: center; font-size: 13px; margin-top: 6px; }
+  .camCtl { display: flex; gap: 6px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .cbtn { border: 0; border-radius: 10px; padding: 11px 12px; font-size: 15px; font-weight: 600; background: rgba(255,255,255,.18); color: #fff; }
+  .cbtn.on { background: #fff; color: #111; }
+  .cbtn.close { margin-left: auto; background: var(--err); padding: 12px 18px; font-size: 17px; }
+  #camName { color: #9ca3af; font-size: 12px; margin-top: 4px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* 核對結果 */
   #result { position: fixed; left: 8px; right: 8px; bottom: calc(var(--barH) + 8px); z-index: 11; max-width: 544px; margin: 0 auto;
@@ -191,8 +202,17 @@
 
 <!-- 相機 -->
 <div id="scanSheet" class="hidden">
-  <div id="reader"></div>
-  <div id="scanTip">把條碼放進框內</div>
+  <div class="scanWrap">
+    <div id="reader"></div>
+    <div id="scanTip">相機啟動中…</div>
+    <div class="camCtl">
+      <button class="cbtn" id="camSwitch">🔄 換鏡頭</button>
+      <span id="zoomBtns" style="display:flex;gap:6px"></span>
+      <button class="cbtn hidden" id="torchBtn">🔦</button>
+      <button class="cbtn close" id="camClose">✕ 關閉</button>
+    </div>
+    <div id="camName"></div>
+  </div>
 </div>
 
 <!-- 核對結果 -->
@@ -580,38 +600,177 @@
     else { tone(330, 0.25); tone(330, 0.25, 0.32); navigator.vibrate && navigator.vibrate([200, 100, 200, 100, 200]); }
   }
 
-  async function startScan() {
+  // ----- 相機：鏡頭選擇、對焦、變焦、手電筒 -----
+  const LS_CAM = 'scan.camId', LS_ZOOM = 'scan.zoom';
+  let starting = null;   // 啟動中的 Promise（啟動途中按關閉也要能關掉）
+  let backCams = [];     // 後鏡頭清單
+  let autoPicked = false;
+
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  function videoTrack() {
+    const v = document.querySelector('#reader video');
+    return v && v.srcObject ? v.srcObject.getVideoTracks()[0] : null;
+  }
+  function killTracks() {
+    document.querySelectorAll('#reader video').forEach(v => {
+      if (v.srcObject) { v.srcObject.getTracks().forEach(t => t.stop()); v.srcObject = null; }
+    });
+  }
+
+  // 自動挑最適合近拍的後鏡頭：iPhone 選會自動切微距的「三鏡頭／雙廣角」，Android 選主鏡頭（camera 0）
+  function preferredCam(list) {
+    if (!list.length) return null;
+    const by = re => list.find(c => re.test(c.label));
+    if (isIOS) return by(/triple/i) || by(/dual wide/i) || by(/^back camera$/i) || by(/後置相機$/) || list[0];
+    return by(/camera2? 0\b/i) || by(/\b0, facing back/i) || list.find(c => !/ultra|wide|超廣角|tele|望遠/i.test(c.label)) || list[0];
+  }
+
+  async function startScan(camId) {
     if (!current) return toast('請先選品名再掃描', 'warn');
     if (typeof Html5Qrcode === 'undefined') return toast('掃描元件載入失敗，請檢查網路', 'err');
     if (scanner) return;
     hideResult();
     $('scanSheet').classList.remove('hidden');
+    $('scanTip').textContent = '相機啟動中…';
     const F = Html5QrcodeSupportedFormats;
-    scanner = new Html5Qrcode('reader', {
+    const s = new Html5Qrcode('reader', {
       formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE],
       experimentalFeatures: { useBarCodeDetectorIfSupported: true },
       verbose: false,
     });
+    scanner = s;
     updateScanBtn();
+    camId = camId || localStorage.getItem(LS_CAM) || '';
+    const vc = { width: { ideal: 1920 }, height: { ideal: 1080 } }; // 解析度高一點，細條碼比較好讀
+    if (camId) vc.deviceId = { exact: camId }; else vc.facingMode = 'environment';
+    starting = s.start(camId ? { deviceId: { exact: camId } } : { facingMode: 'environment' },
+      { fps: 12, disableFlip: true, videoConstraints: vc }, onScan, () => {});
     try {
-      await scanner.start(
-        { facingMode: 'environment' },
-        { fps: 12, qrbox: (w, h) => ({ width: Math.floor(w * 0.85), height: Math.floor(Math.min(h, w) * 0.4) }) },
-        onScan, () => {}
-      );
+      await starting;
     } catch (err) {
-      await stopScan();
-      toast('無法開啟相機：' + (err.message || err) + '（網頁需用 https 開啟並允許相機）', 'err', 6000);
+      starting = null;
+      if (scanner === s) {
+        if (camId) { localStorage.removeItem(LS_CAM); scanner = null; try { s.clear(); } catch (_) {} return startScan(); } // 存的鏡頭不能用 → 改回預設
+        await stopScan();
+        toast('無法開啟相機：' + (err.message || err) + '（網頁需用 https 開啟並允許相機）', 'err', 6000);
+      }
+      return;
     }
+    starting = null;
+    if (scanner !== s) { // 啟動途中已經按了關閉
+      try { await s.stop(); } catch (_) {}
+      try { s.clear(); } catch (_) {}
+      killTracks();
+      return;
+    }
+    if (!$('reader').querySelector('.guide')) $('reader').insertAdjacentHTML('beforeend', '<div class="guide"></div>');
+    $('scanTip').textContent = '條碼放進框內，離鏡頭約 15–25 公分・點畫面可重新對焦';
+
+    // 列出後鏡頭（要先拿到相機權限才看得到名稱）
+    try {
+      const cams = await Html5Qrcode.getCameras();
+      const back = cams.filter(c => /back|rear|environment|後|背面/i.test(c.label));
+      backCams = back.length ? back : cams;
+    } catch (_) { backCams = []; }
+    $('camSwitch').classList.toggle('hidden', backCams.length < 2);
+
+    // 第一次使用：自動換到最適合近拍的鏡頭
+    if (!camId && !autoPicked && backCams.length > 1) {
+      autoPicked = true;
+      const pick = preferredCam(backCams);
+      const cur = videoTrack() && videoTrack().getSettings().deviceId;
+      if (pick && pick.id !== cur) { localStorage.setItem(LS_CAM, pick.id); await stopScan(true); return startScan(pick.id); }
+    }
+    setupTrack();
   }
 
-  async function stopScan() {
+  function setupTrack() {
+    const t = videoTrack();
+    if (!t) return;
+    const caps = t.getCapabilities ? t.getCapabilities() : {};
+    $('camName').textContent = t.label || '';
+    // 連續自動對焦
+    if (caps.focusMode && caps.focusMode.includes('continuous')) t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    // 變焦按鈕：離遠一點再放大，比較容易對焦
+    const zb = $('zoomBtns');
+    zb.innerHTML = '';
+    if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+      const steps = [1, 1.5, 2, 3].filter(z => z >= caps.zoom.min && z <= caps.zoom.max);
+      const saved = Number(localStorage.getItem(LS_ZOOM)) || steps[0];
+      steps.forEach(z => {
+        const b = document.createElement('button');
+        b.className = 'cbtn'; b.textContent = z + 'x'; b.dataset.zoom = z;
+        zb.appendChild(b);
+      });
+      setZoom(steps.includes(saved) ? saved : steps[0]);
+    }
+    $('torchBtn').classList.toggle('hidden', !caps.torch);
+    $('torchBtn').classList.remove('on');
+  }
+
+  function setZoom(z) {
+    const t = videoTrack(); if (!t) return;
+    t.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {});
+    localStorage.setItem(LS_ZOOM, z);
+    $('zoomBtns').querySelectorAll('button').forEach(b => b.classList.toggle('on', Number(b.dataset.zoom) === z));
+  }
+
+  // 點畫面重新對焦
+  function refocus(e) {
+    const t = videoTrack(); if (!t || !t.getCapabilities) return;
+    const caps = t.getCapabilities();
+    const adv = {};
+    if (caps.pointsOfInterest !== undefined || 'pointsOfInterest' in caps) {
+      const r = $('reader').getBoundingClientRect();
+      adv.pointsOfInterest = [{ x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }];
+    }
+    const modes = caps.focusMode || [];
+    if (modes.includes('single-shot')) {
+      t.applyConstraints({ advanced: [{ ...adv, focusMode: 'single-shot' }] })
+        .then(() => setTimeout(() => modes.includes('continuous') && t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 1500))
+        .catch(() => {});
+    } else if (modes.includes('continuous')) {
+      t.applyConstraints({ advanced: [{ ...adv, focusMode: 'continuous' }] }).catch(() => {});
+    }
+    $('scanTip').textContent = '對焦中…';
+    setTimeout(() => { if (scanner) $('scanTip').textContent = '條碼放進框內，離鏡頭約 15–25 公分・點畫面可重新對焦'; }, 1200);
+  }
+
+  async function switchCam() {
+    if (backCams.length < 2) return;
+    const cur = videoTrack() && videoTrack().getSettings().deviceId;
+    const i = backCams.findIndex(c => c.id === cur);
+    const next = backCams[(i + 1) % backCams.length];
+    localStorage.setItem(LS_CAM, next.id);
+    await stopScan(true);
+    startScan(next.id);
+  }
+
+  async function stopScan(keepSheet) {
     const s = scanner;
     scanner = null;
-    if (s) { try { if (s.isScanning) await s.stop(); s.clear(); } catch (_) {} }
-    $('scanSheet').classList.add('hidden');
     updateScanBtn();
+    if (!keepSheet) $('scanSheet').classList.add('hidden');
+    if (starting) { try { await starting; } catch (_) {} }
+    if (s) {
+      try { if (s.isScanning) await s.stop(); } catch (_) {}
+      try { s.clear(); } catch (_) {}
+    }
+    killTracks(); // 保險：確定相機真的關掉
+    $('zoomBtns').innerHTML = ''; $('camName').textContent = '';
   }
+
+  $('camClose').addEventListener('click', () => stopScan());
+  $('camSwitch').addEventListener('click', switchCam);
+  $('zoomBtns').addEventListener('click', e => { const z = e.target.closest('[data-zoom]'); if (z) setZoom(Number(z.dataset.zoom)); });
+  $('torchBtn').addEventListener('click', () => {
+    const t = videoTrack(); if (!t) return;
+    const on = !$('torchBtn').classList.contains('on');
+    t.applyConstraints({ advanced: [{ torch: on }] }).then(() => $('torchBtn').classList.toggle('on', on)).catch(() => {});
+  });
+  $('reader').addEventListener('click', refocus);
+  // 切到別的 App 或鎖螢幕時關掉相機
+  document.addEventListener('visibilitychange', () => { if (document.hidden && scanner) stopScan(); });
 
   let handling = false;
   async function onScan(text) {
