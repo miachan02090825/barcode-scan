@@ -86,7 +86,8 @@ function headerIndex_(sh, createAuto) {
 
 function listItems_() {
   const sh = sheet_();
-  const idx = headerIndex_(sh, false);
+  // 一打開網頁讀清單，就把登錄人／核對等欄位建好
+  const idx = withLock_(() => headerIndex_(sh, true));
   const last = sh.getLastRow();
   if (last < 2) return [];
   const values = sh.getRange(2, 1, last - 1, sh.getLastColumn()).getDisplayValues();
