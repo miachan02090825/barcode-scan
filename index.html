@@ -20,6 +20,9 @@
     padding: calc(10px + env(safe-area-inset-top)) 14px 10px; background: var(--primary); color: #fff; }
   header h1 { flex: 1; margin: 0; font-size: 18px; font-weight: 600; }
   header button { background: rgba(255,255,255,.18); color: #fff; border: 0; border-radius: 8px; padding: 6px 12px; font-size: 16px; }
+  header #btnOp { max-width: 38vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+  header #btnOp.none { background: #f59e0b; }
+  .who { display: block; color: var(--muted); font-size: 13px; margin-top: 3px; }
   main { max-width: 560px; margin: 0 auto; padding: 12px 12px calc(var(--barH) + 24px); }
   .card { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
   label.lbl { display: block; font-size: 13px; color: var(--muted); margin: 0 0 4px; }
@@ -121,6 +124,7 @@
 <body>
 <header>
   <h1>📦 進貨掃條碼</h1>
+  <button id="btnOp" class="hidden" title="操作人（點一下換人）">👤</button>
   <button id="btnReload" title="重新整理清單">↻</button>
   <button id="btnSettings" title="設定">⚙︎</button>
 </header>
@@ -143,7 +147,11 @@
       <input id="setupKey" type="password" autocomplete="off">
     </div>
     <div class="field">
-      <label class="lbl" for="setupName">手機名稱（記在操作紀錄，例如：倉庫-小美）</label>
+      <label class="lbl" for="setupOp">操作人姓名（寫進試算表的登錄人／核對人）</label>
+      <input id="setupOp" type="text" autocomplete="name">
+    </div>
+    <div class="field">
+      <label class="lbl" for="setupName">手機名稱（選填，例如：倉庫1號機）</label>
       <input id="setupName" type="text" autocomplete="off">
     </div>
     <button id="setupOk" class="btn btn-primary" style="width:100%;margin-top:4px">連接</button>
@@ -171,6 +179,7 @@
           <dt>採購單號</dt><dd id="dPo"></dd>
           <dt>廠商</dt><dd id="dVendor"></dd>
           <dt>國際條碼</dt><dd id="dCode"></dd>
+          <dt>登錄</dt><dd id="dReg"></dd>
           <dt>核對</dt><dd id="dCheck"></dd>
         </dl>
       </div>
@@ -238,7 +247,11 @@
     <input id="setKey" type="password" autocomplete="off">
   </div>
   <div class="field">
-    <label class="lbl" for="setName">手機名稱（記在操作紀錄）</label>
+    <label class="lbl" for="setOp">操作人姓名</label>
+    <input id="setOp" type="text" autocomplete="name">
+  </div>
+  <div class="field">
+    <label class="lbl" for="setName">手機名稱（選填）</label>
     <input id="setName" type="text" autocomplete="off">
   </div>
   <p class="hint" id="devInfo" style="margin:-4px 0 12px"></p>
@@ -251,15 +264,16 @@
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  const LS = { api: 'scan.api', key: 'scan.key', name: 'scan.name', devId: 'scan.devId', mode: 'scan.mode',
+  const LS = { api: 'scan.api', key: 'scan.key', name: 'scan.name', op: 'scan.op', devId: 'scan.devId', mode: 'scan.mode',
     autoSave: 'scan.autoSave', next: 'scan.next', checkNext: 'scan.checkNext' };
 
-  // 可用 ?api=…&key=…&name=… 一次帶入設定（之後會記在手機上）
+  // 可用 ?api=…&key=…&name=…&op=… 一次帶入設定（之後會記在手機上）
   const qs = new URLSearchParams(location.search);
   if (qs.get('api')) {
     localStorage.setItem(LS.api, qs.get('api'));
     if (qs.has('key')) localStorage.setItem(LS.key, qs.get('key'));
     if (qs.has('name')) localStorage.setItem(LS.name, qs.get('name'));
+    if (qs.has('op')) localStorage.setItem(LS.op, qs.get('op'));
     history.replaceState(null, '', location.pathname);
   }
 
@@ -277,7 +291,24 @@
     if (/iPad/.test(ua)) return 'iPad';
     return (navigator.platform || 'Web') + ' 瀏覽器';
   }
-  const device = () => ({ name: localStorage.getItem(LS.name) || '', id: devId, model: deviceModel() });
+  const getOp = () => (localStorage.getItem(LS.op) || '').trim();
+  const device = () => ({ op: getOp(), name: localStorage.getItem(LS.name) || '', id: devId, model: deviceModel() });
+
+  // 操作人：寫進試算表的登錄人／核對人。手機可能輪班共用，所以上方可以一鍵換人
+  function showOp() {
+    const op = getOp();
+    $('btnOp').textContent = op ? '👤 ' + op : '👤 設定操作人';
+    $('btnOp').classList.toggle('none', !op);
+  }
+  function askOp(msg) {
+    const v = prompt(msg || '操作人姓名（會寫進試算表）', getOp());
+    if (v === null) return false;
+    if (!v.trim()) { toast('操作人不能空白', 'warn'); return false; }
+    localStorage.setItem(LS.op, v.trim().slice(0, 40));
+    showOp();
+    return true;
+  }
+  const ensureOp = () => !!getOp() || askOp('請先輸入操作人姓名（會寫進試算表的登錄人／核對人）');
 
   let items = [];
   let mode = localStorage.getItem(LS.mode) === 'check' ? 'check' : 'register';
@@ -292,6 +323,7 @@
 
   // ---------- 後端 ----------
   async function post(body) {
+    if (!ensureOp()) throw new Error('沒有填操作人');
     let data;
     try {
       const res = await fetch(api, { method: 'POST', body: JSON.stringify({ key, device: device(), ...body }) }); // text/plain，不觸發 CORS 預檢
@@ -342,8 +374,9 @@
         return false;
       }
       if (!data.ok) throw new Error(data.error || '寫入失敗');
-      if (current.barcode !== code) current.check = '';
+      if (current.barcode !== code) current.check = current.checkBy = current.checkAt = '';
       current.barcode = code;
+      current.regBy = data.regBy || getOp(); current.regAt = data.regAt || '';
       addLog('寫入', current, code);
       feedback('ok');
       toast(`✅ 已寫入：${shortName(current)}`, 'ok');
@@ -368,6 +401,7 @@
       const data = await post({ action: 'check', row: it.row, id: it.id, scanned: code });
       if (!data.ok) throw new Error(data.error || '核對失敗');
       it.check = data.check;
+      it.checkBy = data.checkBy || getOp(); it.checkAt = data.checkAt || '';
       it.barcode = data.sheetBarcode; // 以試算表當下的值為準
       $('barcode').value = '';
       addLog(data.status === 'match' ? '✅ 一致' : data.status === 'empty' ? '⚠️ 無條碼' : '❌ 不一致', it, code);
@@ -502,9 +536,14 @@
     $('dCode').innerHTML = current.barcode
       ? `<span class="bigcode">${escapeHtml(current.barcode)}</span>`
       : '<span class="tag tag-no">未填</span>';
+    $('dReg').innerHTML = current.regBy || current.regAt
+      ? escapeHtml([current.regBy, current.regAt].filter(Boolean).join('・'))
+      : '<span style="color:var(--muted)">—</span>';
     const cs = checkState(current);
+    const who = [current.checkBy, current.checkAt].filter(Boolean).join('・');
     $('dCheck').innerHTML = current.check
       ? `<span class="tag ${cs === 'ok' ? 'tag-ok' : cs === 'bad' ? 'tag-bad' : 'tag-no'}">${escapeHtml(current.check)}</span>`
+        + (who ? `<span class="who">${escapeHtml(who)}</span>` : '')
       : '<span style="color:var(--muted)">未核對</span>';
   }
 
@@ -884,24 +923,29 @@
   });
 
   $('btnSettings').addEventListener('click', () => {
-    $('setApi').value = api; $('setKey').value = key; $('setName').value = localStorage.getItem(LS.name) || '';
+    $('setApi').value = api; $('setKey').value = key; $('setName').value = localStorage.getItem(LS.name) || ''; $('setOp').value = getOp();
     $('devInfo').textContent = `這支手機：編號 ${devId}・${deviceModel()}`;
     $('dlgSettings').showModal();
   });
   $('setCancel').addEventListener('click', () => $('dlgSettings').close());
-  function saveSettings(a, k, n) {
+  function saveSettings(a, k, n, op) {
     a = a.trim();
     if (a && !/^https:\/\/script\.google(usercontent)?\.com\/.+\/exec/.test(a)) {
       alert('網址應該長得像：\nhttps://script.google.com/macros/s/…/exec');
       return;
     }
     localStorage.setItem(LS.api, a); localStorage.setItem(LS.key, k.trim()); localStorage.setItem(LS.name, n.trim());
+    localStorage.setItem(LS.op, op.trim().slice(0, 40));
     location.reload();
   }
-  $('setOk').addEventListener('click', () => saveSettings($('setApi').value, $('setKey').value, $('setName').value));
+  $('setOk').addEventListener('click', () => {
+    if (!$('setOp').value.trim()) return toast('請填操作人姓名', 'warn');
+    saveSettings($('setApi').value, $('setKey').value, $('setName').value, $('setOp').value);
+  });
   $('setupOk').addEventListener('click', () => {
     if (!$('setupApi').value.trim()) return toast('請貼上 Apps Script 網址', 'warn');
-    saveSettings($('setupApi').value, $('setupKey').value, $('setupName').value);
+    if (!$('setupOp').value.trim()) return toast('請填操作人姓名', 'warn');
+    saveSettings($('setupApi').value, $('setupKey').value, $('setupName').value, $('setupOp').value);
   });
 
   function fitBar() { document.documentElement.style.setProperty('--barH', $('bar').offsetHeight + 'px'); }
@@ -910,6 +954,9 @@
   $('setup').classList.toggle('hidden', !!api);
   $('app').classList.toggle('hidden', !api);
   $('bar').classList.toggle('hidden', !api);
+  $('btnOp').classList.toggle('hidden', !api);
+  $('btnOp').addEventListener('click', () => { if (askOp('換操作人：輸入姓名')) toast('👤 操作人：' + getOp(), 'ok'); });
+  showOp();
   if (api) fitBar();
   setMode(mode);
   loadItems();

@@ -5,7 +5,9 @@
  * GET  ?action=list&key=...                                → 回傳所有品項（JSON）
  * POST {action:'save',  key, row, id, barcode, force, device}  → 寫入國際條碼
  * POST {action:'check', key, row, id, scanned, device}         → 核對條碼，結果寫入「核對」欄
- * 每次寫入／核對都會記一筆到「操作紀錄」工作表（含哪一支手機）。
+ * device = {op: 操作人, name: 手機名稱, id: 手機編號, model: 機型}
+ * 品項表會自動在最右邊加上「登錄人、登錄時間、核對、核對人、核對時間」欄。
+ * 每次寫入／核對都會記一筆到「操作紀錄」工作表（含操作人、哪一支手機）。
  */
 
 // 品項所在的分頁名稱；留空 = 第一個分頁
@@ -25,10 +27,16 @@ const COL = {
   poItem: '採購項次',
   vendor: '廠商簡稱',
   barcode: '國際條碼',
-  check: '核對', // 沒有這欄的話，第一次核對時會自動加在最右邊
+  // 以下幾欄沒有的話，第一次寫入／核對時會自動加在最右邊
+  regBy: '登錄人',
+  regAt: '登錄時間',
+  check: '核對',
+  checkBy: '核對人',
+  checkAt: '核對時間',
 };
+const AUTO = ['regBy', 'regAt', 'check', 'checkBy', 'checkAt'];
 const REQUIRED = ['id', 'name', 'barcode'];
-const LOG_HEADER = ['時間', '手機名稱', '手機編號', '機型', '動作', '列', '料件編號', '品名', '試算表條碼', '掃到條碼', '結果'];
+const LOG_HEADER = ['時間', '操作人', '手機名稱', '手機編號', '機型', '動作', '列', '料件編號', '品名', '試算表條碼', '掃到條碼', '結果'];
 
 function doGet(e) {
   try {
@@ -60,17 +68,18 @@ function sheet_() {
   return sh;
 }
 
-function headerIndex_(sh, createCheck) {
+function headerIndex_(sh, createAuto) {
   const header = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(s => s.trim());
   const idx = {};
   Object.keys(COL).forEach(k => {
     idx[k] = header.indexOf(COL[k]);
     if (idx[k] < 0 && REQUIRED.indexOf(k) >= 0) throw new Error('第一列找不到欄位「' + COL[k] + '」');
   });
-  if (idx.check < 0 && createCheck) {
+  const missing = createAuto ? AUTO.filter(k => idx[k] < 0) : [];
+  if (missing.length) {
     const c = sh.getLastColumn() + 1;
-    sh.getRange(1, c).setValue(COL.check).setFontWeight('bold');
-    idx.check = c - 1;
+    sh.getRange(1, c, 1, missing.length).setValues([missing.map(k => COL[k])]).setFontWeight('bold');
+    missing.forEach((k, i) => { idx[k] = c - 1 + i; });
   }
   return idx;
 }
@@ -97,8 +106,9 @@ function saveBarcode_(body) {
   const barcode = String(body.barcode || '').trim();
   if (!barcode) throw new Error('條碼是空的');
   const sh = sheet_();
-  const idx = headerIndex_(sh, false);
+  const idx = headerIndex_(sh, true);
   const t = target_(sh, idx, body);
+  const d = device_(body.device);
 
   const cell = sh.getRange(t.row, idx.barcode + 1);
   const old = String(cell.getDisplayValue()).trim();
@@ -111,11 +121,14 @@ function saveBarcode_(body) {
 
   cell.setNumberFormat('@'); // 以文字存，保留開頭的 0
   cell.setValue(barcode);
+  const at = now_();
+  setText_(sh, t.row, idx.regBy, d.op);
+  setText_(sh, t.row, idx.regAt, at);
   // 條碼換了，舊的核對結果就不算數
-  if (old !== barcode && idx.check >= 0) sh.getRange(t.row, idx.check + 1).clearContent();
+  if (old !== barcode) ['check', 'checkBy', 'checkAt'].forEach(k => setText_(sh, t.row, idx[k], ''));
 
   log_(body.device, old ? (old === barcode ? '寫入條碼（相同）' : '覆蓋條碼') : '寫入條碼', t, old, barcode, '');
-  return { ok: true, row: t.row, barcode: barcode, old: old };
+  return { ok: true, row: t.row, barcode: barcode, old: old, regBy: d.op, regAt: at };
 }
 
 // ---------- 核對條碼 ----------
@@ -134,16 +147,17 @@ function checkBarcode_(body) {
   else { status = 'mismatch'; label = '❌ 不一致'; }
 
   const d = device_(body.device);
-  let text = label + ' ' + now_();
-  if (status !== 'match') text += ' 掃到 ' + scanned;
-  if (d.name) text += ' ' + d.name;
-  sh.getRange(t.row, idx.check + 1).setNumberFormat('@').setValue(text);
+  const text = label + (status !== 'match' ? '（掃到 ' + scanned + '）' : '');
+  const at = now_();
+  setText_(sh, t.row, idx.check, text);
+  setText_(sh, t.row, idx.checkBy, d.op);
+  setText_(sh, t.row, idx.checkAt, at);
 
   const foundIn = status === 'match' ? [] : findByBarcode_(sh, idx, scanned, t.row);
   log_(body.device, '核對', t, sheetCode, scanned,
     label + (foundIn.length ? '（此條碼在：' + foundIn.map(o => '第' + o.row + '列 ' + o.id).join('、') + '）' : ''));
 
-  return { ok: true, status: status, sheetBarcode: sheetCode, check: text, foundIn: foundIn };
+  return { ok: true, status: status, sheetBarcode: sheetCode, check: text, checkBy: d.op, checkAt: at, foundIn: foundIn };
 }
 
 // ---------- 共用 ----------
@@ -187,7 +201,13 @@ function norm_(s) {
 
 function device_(d) {
   d = d || {};
-  return { name: String(d.name || '').slice(0, 40), id: String(d.id || '').slice(0, 20), model: String(d.model || '').slice(0, 60) };
+  return { op: String(d.op || '').slice(0, 40), name: String(d.name || '').slice(0, 40), id: String(d.id || '').slice(0, 20), model: String(d.model || '').slice(0, 60) };
+}
+
+// 以文字寫入一格（col 是 0 起算；-1 表示沒有這欄就略過）
+function setText_(sh, row, col, v) {
+  if (col < 0) return;
+  sh.getRange(row, col + 1).setNumberFormat('@').setValue(String(v || ''));
 }
 
 function now_() { return Utilities.formatDate(new Date(), TZ, 'yyyy/MM/dd HH:mm'); }
@@ -201,7 +221,7 @@ function log_(device, action, t, sheetCode, scanned, result) {
     lg.setFrozenRows(1);
   }
   const d = device_(device);
-  const row = [Utilities.formatDate(new Date(), TZ, 'yyyy/MM/dd HH:mm:ss'), d.name, d.id, d.model,
+  const row = [Utilities.formatDate(new Date(), TZ, 'yyyy/MM/dd HH:mm:ss'), d.op, d.name, d.id, d.model,
     action, t.row, t.id, t.name, sheetCode || '', scanned || '', result || ''];
   // 全部以文字寫入，條碼才不會變成 4.71E+12
   lg.getRange(lg.getLastRow() + 1, 1, 1, row.length).setNumberFormat('@').setValues([row.map(String)]);
